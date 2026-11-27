@@ -9,9 +9,10 @@
 //     tried in count order and in luminance order), grey (type 0), grey+alpha
 //     (type 4), RGB (type 2) or RGBA (type 6); a single fully-transparent value
 //     that no opaque pixel uses is keyed with tRNS instead of an alpha channel.
-//   * Per-row filter choice: fixed filters 0-4, the minimum-sum heuristic, the
-//     fewest-distinct-pairs heuristic, and brute force (each filter's row actually
-//     deflated against the 32 KiB written before it, smallest kept).
+//   * Per-row filter choice: fixed filters 0-4, the minimum-sum heuristic, and
+//     brute force (each filter's row actually deflated against the 32 KiB written
+//     before it, smallest kept). Palette indices are also tried in count,
+//     luminance and first-occurrence order.
 //   * Every candidate is weighed by a real zlib level-9 stream; the winner is
 //     re-compressed under a few zlib settings and the smallest stream is kept.
 // Deterministic: fixed work, no clock, no randomness, no environment reads.
@@ -177,7 +178,7 @@ function decodePng(bytes: Uint8Array): { width: number; height: number; rgba: Ui
 
 // --------------------------------------------------------------- analysis ---
 
-type Colour = { r: number; g: number; b: number; a: number; word: number; count: number };
+type Colour = { r: number; g: number; b: number; a: number; word: number; count: number; first: number };
 
 function analyse(rgba: Uint8Array): { opaque: boolean; grey: boolean; colours: Colour[] | null } {
   const n = rgba.length >>> 2;
@@ -204,6 +205,11 @@ function analyse(rgba: Uint8Array): { opaque: boolean; grey: boolean; colours: C
   let colours: Colour[] | null = null;
   if (!many) {
     colours = [];
+    const firstSeen = new Map<number, number>();
+    for (let i = 0, d = 0; i < n; i++, d += 4) {
+      const word = rgba[d] * 16777216 + rgba[d + 1] * 65536 + rgba[d + 2] * 256 + rgba[d + 3];
+      if (!firstSeen.has(word)) firstSeen.set(word, i);
+    }
     for (const [word, count] of counts) {
       colours.push({
         r: Math.floor(word / 16777216),
@@ -212,6 +218,7 @@ function analyse(rgba: Uint8Array): { opaque: boolean; grey: boolean; colours: C
         a: word % 256,
         word,
         count,
+        first: firstSeen.get(word)!,
       });
     }
   }
@@ -277,6 +284,7 @@ function paletteOrder(colours: Colour[], order: string): Colour[] {
     if (ta !== tb) return ta - tb;
     if (ta === 0 && x.a !== y.a) return x.a - y.a;
     if (order === 'luminance') return lum(x) - lum(y) || x.word - y.word;
+    if (order === 'first') return x.first - y.first;
     return y.count - x.count || x.word - y.word;
   });
 }
@@ -304,7 +312,7 @@ function paletteForm(rgba: Uint8Array, colours: Colour[], order: string): Form {
     samples: indices,
     plte,
     trns,
-    filters: order === 'count' ? [0] : [0, 'minsum', 'brute'],
+    filters: order === 'count' ? [0] : [0, 'minsum'],
   };
 }
 
@@ -314,6 +322,7 @@ function formsOf(rgba: Uint8Array): Form[] {
   if (colours !== null) {
     forms.push(paletteForm(rgba, colours, 'count'));
     forms.push(paletteForm(rgba, colours, 'luminance'));
+    forms.push(paletteForm(rgba, colours, 'first'));
     if (!grey) return forms;
   }
   const key = opaque ? null : transparentKey(rgba, grey);
@@ -327,7 +336,7 @@ function formsOf(rgba: Uint8Array): Form[] {
     if (key !== null) trns = Uint8Array.of(0, key >>> 16, 0, (key >>> 8) & 0xff, 0, key & 0xff);
   }
   const bpp = { 0: 1, 2: 3, 4: 2, 6: 4 }[ct]!;
-  forms.push({ colourType: ct, bpp, samples: samplesOf(rgba, ct), plte: null, trns, filters: [0, 1, 2, 4, 'minsum', 'pairs', 'brute'] });
+  forms.push({ colourType: ct, bpp, samples: samplesOf(rgba, ct), plte: null, trns, filters: [0, 1, 2, 4, 'minsum', 'brute'] });
   return forms;
 }
 
